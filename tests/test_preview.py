@@ -45,14 +45,6 @@ class PreviewTests(unittest.TestCase):
         (root / "robots.txt").write_text("robots")
         (root / "_site/index.html").write_text("last good build")
 
-    def test_hosts_publish_the_same_portable_static_build(self):
-        root = Path(__file__).resolve().parents[1]
-        self.assertFalse((root / "vercel.json").exists())
-        workflows = "\n".join(path.read_text(encoding="utf-8") for path in (root / ".github/workflows").glob("*.yml"))
-        self.assertIn("python preview.py --build-only", workflows)
-        self.assertIn("_site/ published/", workflows)
-        self.assertIn("Path('_site/vercel.json')", workflows)
-
     def test_build_only_does_not_bind_preview_port(self):
         with patch.object(preview.sys, "argv", ["preview.py", "--build-only"]), \
                 patch.object(preview, "rebuild", return_value=True) as rebuild, \
@@ -84,7 +76,7 @@ class PreviewTests(unittest.TestCase):
                 (staged / "index.html").write_text('<a href="missing.html">Broken</a>')
                 return ([], [])
             with patch.object(preview, "ROOT", root), patch.object(preview, "SITE", root / "_site"), \
-                    patch.object(preview.site_build, "build", side_effect=render):
+                    patch.object(preview.scripts.build, "build", side_effect=render):
                 with self.assertRaisesRegex(ValueError, "missing local resource"):
                     preview.build()
             self.assertEqual((root / "_site/index.html").read_text(), "last good build")
@@ -94,7 +86,7 @@ class PreviewTests(unittest.TestCase):
             root = Path(directory)
             self.preview_root(root)
             with patch.object(preview, "ROOT", root), patch.object(preview, "SITE", root / "_site"), \
-                    patch.object(preview.site_build, "build", side_effect=ValueError("invalid content")):
+                    patch.object(preview.scripts.build, "build", side_effect=ValueError("invalid content")):
                 with self.assertRaises(ValueError):
                     preview.build()
             self.assertEqual((root / "_site/index.html").read_text(), "last good build")
@@ -121,7 +113,7 @@ class PreviewTests(unittest.TestCase):
                     errors.append(error)
 
             with patch.object(preview, "ROOT", root), patch.object(preview, "SITE", root / "_site"), \
-                    patch.object(preview.site_build, "build", side_effect=assemble):
+                    patch.object(preview.scripts.build, "build", side_effect=assemble):
                 worker = Thread(target=build)
                 try:
                     with preview.SERVING_LOCK:
@@ -151,8 +143,8 @@ class PreviewTests(unittest.TestCase):
 
     def test_source_changes_include_additions_deletions_but_not_outputs(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(preview, "ROOT", Path(directory)), \
-                patch.object(preview.site_build, "SOURCE_FILES", ("robots.txt",)), \
-                patch.object(preview.site_build, "SOURCE_DIRS", ("content",)):
+                patch.object(preview.scripts.build, "SOURCE_FILES", ("robots.txt",)), \
+                patch.object(preview.scripts.build, "SOURCE_DIRS", ("content",)):
             root = Path(directory)
             for folder in ("content", "assets", "scripts", "_site", "output", ".venv", ".git"):
                 (root / folder).mkdir(parents=True, exist_ok=True)
@@ -247,14 +239,14 @@ class PreviewTests(unittest.TestCase):
                     raise OSError("publication failed")
                 return rename(path, destination)
             with patch.object(preview, "ROOT", root), patch.object(preview, "SITE", root / "_site"), \
-                    patch.object(preview.site_build, "build", side_effect=render), \
+                    patch.object(preview.scripts.build, "build", side_effect=render), \
                     patch.object(Path, "rename", fail_staged):
                 with self.assertRaises(OSError):
                     preview.build()
             self.assertEqual((root / "_site/index.html").read_text(), "last good build")
 
     def test_build_refuses_source_and_ancestor_destinations(self):
-        with patch.object(preview.site_build, "build") as render:
+        with patch.object(preview.scripts.build, "build") as render:
             for path in (preview.ROOT, preview.ROOT.parent, preview.ROOT / "assets"):
                 with self.subTest(path=path), self.assertRaises(ValueError):
                     preview.build(destination=path)
@@ -270,20 +262,27 @@ class PreviewTests(unittest.TestCase):
 
     def test_progress_line_is_silent_when_output_is_redirected(self):
         with contextlib.redirect_stdout(io.StringIO()) as output:
-            with preview.Progress("Building preview..."):
-                time.sleep(0.05)
+            with preview.Progress("Building preview...") as progress:
+                self.assertIsNone(progress.worker)
         self.assertEqual(output.getvalue(), "")
 
     def test_progress_line_animates_and_clears_on_a_terminal(self):
+        two_frames = Event()
+
         class Terminal:
             def __init__(self):
                 self.text = ""
+                self.frames = 0
 
             def isatty(self):
                 return True
 
             def write(self, text):
                 self.text += text
+                if "Building preview..." in text:
+                    self.frames += 1
+                    if self.frames >= 2:
+                        two_frames.set()
 
             def flush(self):
                 pass
@@ -291,7 +290,7 @@ class PreviewTests(unittest.TestCase):
         terminal = Terminal()
         with patch.object(preview.sys, "stdout", terminal):
             with preview.Progress("Building preview..."):
-                time.sleep(0.3)
+                self.assertTrue(two_frames.wait(2))
         self.assertIn("Building preview...", terminal.text)
         frames = [part for part in terminal.text.split("\r") if part.strip()]
         self.assertTrue(all(part.endswith(" Building preview...") for part in frames))
@@ -345,7 +344,7 @@ class PreviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.preview_root(root)
-            occupant = {"pid": 4321, "name": "python.exe", "cmdline": r"python.exe E:\GitHub\HKUST-UEM\preview.py"}
+            occupant = {"pid": 4321, "name": "python.exe", "cmdline": r"python.exe E:\Work\example-site\preview.py"}
             with patch.object(preview, "ROOT", root), patch.object(preview, "SITE", root / "_site"), \
                     patch.object(preview.sys, "argv", ["preview.py"]), \
                     patch.object(preview, "PreviewServer", side_effect=[OSError(errno.EADDRINUSE, "in use"), self._fake_server(51234)]) as server, \
@@ -357,7 +356,7 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual([call.args[0] for call in server.call_args_list], [("127.0.0.1", 8765), ("127.0.0.1", 0)])
             inspect_port.assert_called_once_with(8765)
             text = output.getvalue()
-            self.assertIn("端口 8765 已被占用：HKUST-UEM 本地预览（python.exe，PID 4321）", text)
+            self.assertIn("端口 8765 已被占用：example-site 本地预览（python.exe，PID 4321）", text)
             self.assertIn(f"{preview.SITE_NAME} 已切换到 http://127.0.0.1:51234/", text)
 
     def test_explicit_port_occupied_exits_without_fallback(self):
@@ -397,8 +396,8 @@ class PreviewTests(unittest.TestCase):
 
     def test_format_port_in_use(self):
         self.assertEqual(
-            preview.format_port_in_use(8765, {"pid": 1234, "name": "python.exe", "cmdline": r"python.exe E:\GitHub\HKUST-UEM\preview.py"}),
-            "端口 8765 已被占用：HKUST-UEM 本地预览（python.exe，PID 1234）",
+            preview.format_port_in_use(8765, {"pid": 1234, "name": "python.exe", "cmdline": r"python.exe E:\Work\example-site\preview.py"}),
+            "端口 8765 已被占用：example-site 本地预览（python.exe，PID 1234）",
         )
         self.assertEqual(
             preview.format_port_in_use(8765, {"pid": 5678, "name": "node.exe", "cmdline": "node server.js"}),

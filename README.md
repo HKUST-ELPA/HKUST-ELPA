@@ -28,10 +28,10 @@ python preview.py --build-only
 
 # 运行测试
 node --test
-python -m unittest discover -s tests -t . -p 'test_*.py'
+python -m unittest discover -s tests -p 'test_*.py'
 ```
 
-界面改动可安装 [requirements-dev.txt](requirements-dev.txt) 与 Playwright 浏览器后运行 `python tests/browser_smoke.py`。
+界面改动可安装 [requirements-dev.txt](requirements-dev.txt) 并执行 `python -m playwright install --with-deps chromium webkit` 安装浏览器后运行 `python tests/browser_smoke.py`。
 
 ## 构建与发布
 

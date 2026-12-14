@@ -1,5 +1,6 @@
 """Build, question-bank generation, metadata, and static artifact verification tests."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,11 +13,31 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.build import PAGES
-from scripts.site_metadata import identity, render
+from scripts.site_metadata import identity, render, write_discovery
 from scripts.verify import verify, verify_metadata
 
 
+def utf8_env():
+    return {**os.environ, "PYTHONIOENCODING": "utf-8"}
+
+
 class BuildAndVerifyTests(unittest.TestCase):
+    def _write_minimal_site(self, root):
+        origin = "https://example.org/"
+        site_name = "HKUST-ELPA"
+        (root / "assets/images").mkdir(parents=True, exist_ok=True)
+        (root / "assets/images/hkust-elpa.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        for page in PAGES:
+            canonical = f'<link rel="canonical" href="{origin}">' if page == "index" else ""
+            base = (
+                f'<!doctype html><html><head><title>{page}｜{site_name}</title>'
+                f'<meta name="description" content="Description for {page}">'
+                f'{canonical}<meta property="og:site_name" content="{site_name}">'
+                f'</head><body><main>{page}</main></body></html>'
+            )
+            (root / f"{page}.html").write_text(render(base, origin, site_name, page), encoding="utf-8")
+        write_discovery(root, origin, PAGES)
+
     def test_shared_metadata_escapes_authored_text(self):
         html = '<head><title>A &amp; B</title><meta name="description" content="A &quot;quote&quot;"></head>'
         rendered = render(html, "https://example.org/", "Example", "guide")
@@ -28,7 +49,7 @@ class BuildAndVerifyTests(unittest.TestCase):
 
     def test_build_rejects_broken_discovery_contracts(self):
         mutations = (
-            ("guide.html", "https://hkust-elpa.github.io/guide.html", "https://example.org/"),
+            ("guide.html", "https://example.org/guide.html", "https://other.example/"),
             ("guide.html", 'content="website"', 'content=""'),
             ("sitemap.xml", "guide.html", "missing.html"),
             ("robots.txt", "sitemap.xml", "missing.xml"),
@@ -36,10 +57,7 @@ class BuildAndVerifyTests(unittest.TestCase):
         for filename, before, after in mutations:
             with self.subTest(filename=filename, before=before), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                for name in [*(page + ".html" for page in PAGES), "sitemap.xml", "robots.txt", "assets/images/hkust-elpa.png"]:
-                    target = root / name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(ROOT / "_site" / name, target)
+                self._write_minimal_site(root)
                 verify_metadata(root, PAGES)
                 path = root / filename
                 path.write_text(path.read_text(encoding="utf-8").replace(before, after), encoding="utf-8")
@@ -52,7 +70,7 @@ class BuildAndVerifyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "output"
             res = subprocess.run([sys.executable, str(builder), "--input", str(bank_root), "--output", str(output)],
-                                 capture_output=True, encoding="utf-8")
+                                 capture_output=True, encoding="utf-8", env=utf8_env())
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(sorted(p.name for p in output.iterdir()),
                              ["advice.js", "appearances.js", "questions.js", "taxonomy.js"])
@@ -68,7 +86,7 @@ class BuildAndVerifyTests(unittest.TestCase):
             q_file.write_text(json.dumps(data), encoding="utf-8")
 
             bad_res = subprocess.run([sys.executable, str(builder), "--input", str(bad_src), "--output", str(bad_out)],
-                                     capture_output=True, encoding="utf-8")
+                                     capture_output=True, encoding="utf-8", env=utf8_env())
             self.assertNotEqual(bad_res.returncode, 0)
             self.assertIn("missing historical IDs", bad_res.stderr)
             self.assertFalse(bad_out.exists())
@@ -77,7 +95,7 @@ class BuildAndVerifyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             dest = Path(directory) / "site"
             cmd = [sys.executable, str(ROOT / "preview.py"), "--build-only", "--output", str(dest)]
-            first = subprocess.run(cmd, cwd=ROOT, capture_output=True, encoding="utf-8")
+            first = subprocess.run(cmd, cwd=ROOT, capture_output=True, encoding="utf-8", env=utf8_env())
             self.assertEqual(first.returncode, 0, first.stderr)
             for page in PAGES:
                 self.assertTrue((dest / f"{page}.html").is_file(), f"Missing {page}.html")
@@ -90,13 +108,13 @@ class BuildAndVerifyTests(unittest.TestCase):
             verify_metadata(dest, PAGES)
 
             before = (dest / "question-bank/questions.js").read_text(encoding="utf-8")
-            second = subprocess.run(cmd, cwd=ROOT, capture_output=True, encoding="utf-8")
+            second = subprocess.run(cmd, cwd=ROOT, capture_output=True, encoding="utf-8", env=utf8_env())
             self.assertEqual(second.returncode, 0, second.stderr)
             self.assertEqual((dest / "question-bank/questions.js").read_text(encoding="utf-8"), before)
 
         refused = subprocess.run(
             [sys.executable, str(ROOT / "preview.py"), "--build-only", "--output", str(ROOT / "question-bank")],
-            cwd=ROOT, capture_output=True, encoding="utf-8",
+            cwd=ROOT, capture_output=True, encoding="utf-8", env=utf8_env(),
         )
         self.assertNotEqual(refused.returncode, 0)
         self.assertTrue((ROOT / "question-bank/questions.json").is_file())

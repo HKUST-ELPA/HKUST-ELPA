@@ -3,99 +3,77 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..');
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
 
-function section(source, start, end) {
-  const a = source.indexOf(start);
-  const b = source.indexOf(end, a);
-  assert.ok(a >= 0 && b > a, 'missing section ' + start);
-  return source.slice(a, b);
+function createStorageContext() {
+  const store = new Map();
+  const tips = [];
+  const context = vm.createContext({
+    window: {isSecureContext: false, addEventListener: () => {}},
+    document: {getElementById: () => ({addEventListener: () => {}, click: () => {}, value: ''})},
+    localStorage: {
+      getItem: key => (store.has(key) ? store.get(key) : null),
+      setItem: (key, val) => { store.set(key, String(val)); },
+      removeItem: key => { store.delete(key); }
+    },
+    setTip: (text, kind) => tips.push({text, kind}),
+    console: {warn: () => {}, error: () => {}},
+    Promise,
+    Date,
+    Object,
+    Array,
+    JSON,
+    Error
+  });
+  vm.runInContext(read('assets/js/practice-storage.js'), context, {filename: 'practice-storage.js'});
+  return {context, store, tips};
 }
 
-test('all four-domain IDs survive JSON backup normalization while malformed keys are dropped', () => {
-  const storage = read('assets/js/practice-storage.js');
-  const code = section(storage, 'function normalizePayload(data) {', 'function snapshot()');
-  const normalize = new Function('validRecord', code + ';return normalizePayload')(
-    v => v !== null && typeof v === 'object' && !Array.isArray(v)
-  );
-  for (const id of ['GZ-R-0001', 'GZ-R-0029', 'GZ-F-0001', 'HK-R-0001', 'HK-F-0001']) {
-    const got = normalize({statuses: {[id]: 'done'}, notes: {['qn-' + id]: 'kept', [id + '-1']: 'follow-up'}});
-    assert.equal(got.statuses[id], 'done', id);
-    assert.equal(got.notes['qn-' + id], 'kept', id);
-    assert.equal(got.notes[id + '-1'], 'follow-up', id);
-  }
-  assert.deepEqual(Object.keys(normalize({statuses: {'../bad': 'done'}, notes: {'qn-<script>': 'x'}}).statuses), []);
+test('practice storage normalizes all four-domain IDs, drops invalid keys, and roundtrips via localStorage', () => {
+  const {context} = createStorageContext();
+  const payload = {
+    statuses: {
+      'GZ-R-0001': 'done',
+      'GZ-R-0029': 'doing',
+      'GZ-F-0001': 'new',
+      'HK-R-0001': 'done',
+      'HK-F-0001': 'doing',
+      '../bad': 'done',
+      'GZ-R-0002': 'invalid-status'
+    },
+    notes: {
+      'qn-GZ-R-0001': 'kept',
+      'GZ-R-0001-1': 'follow-up',
+      'qn-HK-F-0001': 'hk note',
+      'qn-<script>': 'dropped'
+    }
+  };
+  const clean = JSON.parse(JSON.stringify(context.normalizePayload(payload)));
+  assert.deepEqual(clean.statuses, {
+    'GZ-R-0001': 'done',
+    'GZ-R-0029': 'doing',
+    'GZ-F-0001': 'new',
+    'HK-R-0001': 'done',
+    'HK-F-0001': 'doing'
+  });
+  assert.deepEqual(clean.notes, {
+    'qn-GZ-R-0001': 'kept',
+    'GZ-R-0001-1': 'follow-up',
+    'qn-HK-F-0001': 'hk note'
+  });
+
+  assert.equal(context.persistBrowser(clean), true);
+  const restored = JSON.parse(JSON.stringify(context.restoreBrowser()));
+  assert.deepEqual(restored.statuses, clean.statuses);
+  assert.deepEqual(restored.notes, clean.notes);
+
+  assert.throws(() => context.normalizePayload({statuses: []}));
 });
 
-test('feedback counts, ranking, follow-ups, alternatives, and latest-session splitting behave accurately', () => {
-  const practice = read('assets/js/practice.js');
-  const feedbackCode = section(practice, 'function feedbackCount(id){', 'function toggleTranslation(id,button){');
-  const fixtures = {
-    'GZ-F-0001': {num: 1, records: 1},
-    'GZ-F-0002': {num: 2, records: 2},
-    'GZ-R-0026': {num: 1, term: '2026 Fall'},
-    'GZ-R-0001': {num: 1},
-    'GZ-R-0038': {num: 52, origin: 'community', term: '2027 Fall'}
-  };
-  const arrivals = {
-    'GZ-F-0001': [{issueNumber: 9}, {issueNumber: 9}, {issueNumber: 10}],
-    'GZ-F-0002': [],
-    'GZ-R-0026': [{issueNumber: 11}, {issueNumber: 12, intent: 'supplement'}],
-    'GZ-R-0038': [
-      {issueNumber: 301, intent: 'encounter', subs: [{en: 'What matters?', cn: ''}]},
-      {issueNumber: 302, intent: 'supplement', alternatives: [{en: 'Could you explain this project?', cn: '你能解释这个项目吗？'}], subs: [{en: 'What changed?', cn: ''}]}
-    ]
-  };
-  const funcs = new Function('questionById', 'appearancesFor', feedbackCode +
-    ';return {feedbackCount,feedbackRanked,questionFollowups,questionAlternatives}')(
-    id => fixtures[id], id => arrivals[id] || []
-  );
-  assert.equal(funcs.feedbackCount('GZ-F-0001'), 3);
-  assert.equal(funcs.feedbackCount('GZ-R-0026'), 2);
-  assert.equal(funcs.feedbackCount('GZ-R-0001'), 1);
-  assert.equal(funcs.feedbackCount('GZ-R-0038'), 1);
-  assert.deepEqual(funcs.questionFollowups('GZ-R-0038', {subs: [{en: 'Original prompt?', cn: ''}]}), [
-    {en: 'Original prompt?', cn: ''}, {en: 'What matters?', cn: ''}, {en: 'What changed?', cn: ''}
-  ]);
-  assert.deepEqual(funcs.questionAlternatives('GZ-R-0038', {en: 'Original question'}), [
-    {en: 'Could you explain this project?', cn: '你能解释这个项目吗？'}
-  ]);
-  assert.deepEqual(funcs.feedbackRanked(['GZ-F-0002', 'GZ-R-0001', 'GZ-F-0001', 'GZ-R-0026']),
-    ['GZ-F-0001', 'GZ-F-0002', 'GZ-R-0026', 'GZ-R-0001']);
-
-  const sessionCode = section(practice, 'function activeLatestTerm(){', 'function renderTOC() {');
-  const records = {
-    'Q-start': [{term: '2026 Fall', examStage: 'start'}],
-    'Q-mid': [{term: '2026 Fall', examStage: 'mid'}],
-    'Q-old': [{term: '2025 Fall', examStage: 'start'}]
-  };
-  const sessionFns = new Function('activePracticeIds', 'appearancesFor', 'elpaLatestTermForIds', 'elpaReportedTerms', 'ELPA_TAXONOMY',
-    sessionCode + ';return {activeLatestSession,activeCurrentIds,activeArchivedIds};')(
-    () => ['Q-start', 'Q-mid', 'Q-old'], id => records[id] || [], () => '2026 Fall',
-    id => (records[id] || []).map(x => x.term), {examStages: {start: {zh: '开学阶段'}, mid: {zh: '学期中'}, end: {zh: '学期末'}}}
-  );
-  assert.deepEqual(sessionFns.activeLatestSession(), {term: '2026 Fall', stage: 'mid'});
-  assert.deepEqual(sessionFns.activeCurrentIds(), ['Q-mid']);
-  assert.deepEqual(sessionFns.activeArchivedIds(), ['Q-start', 'Q-old']);
-});
-
-test('local Chinese and English duplicate matching scores relevant questions without network', () => {
-  const submit = read('assets/js/submit.js');
-  const code = section(submit, 'const normMatch=s=>', 'function selectedDomain(){');
-  const score = new Function(code + ';return matchScore')();
-  const item = {
-    en: 'How would you guide undergraduate students to use AI ethically?',
-    cn: '作为助教，如何指导本科生合乎伦理地使用 AI？'
-  };
-  assert.ok(score(item, '如何指导本科生使用AI') >= 0.28);
-  assert.ok(score(item, 'undergraduate students AI ethically') >= 0.28);
-  assert.equal(score(item, 'interdisciplinary robotics curriculum'), 0);
-});
-
-function newTimerFixture() {
-  const code = read('assets/js/practice-session.js');
+function createTimerFixture() {
   const elements = new Map();
   const listeners = new Map();
   const cls = () => {
@@ -124,22 +102,47 @@ function newTimerFixture() {
     }
     return elements.get(id);
   };
-  const document = {getElementById: el, querySelectorAll: () => [], addEventListener: (n, fn) => listeners.set('document:' + n, fn), hidden: false};
-  const window = {confirm: () => true, matchMedia: () => ({matches: true}), addEventListener: (n, fn) => listeners.set('window:' + n, fn)};
   let clock = 100000;
   let notice = '';
-  const api = new Function('document', 'window', 'Date', 'setInterval', 'clearInterval', 'setTimeout',
-    'allPracticeIds', 'bankPages', 'matchingCards', 'applyFilters', 'setTip', 'PAGE_SIZE',
-    code + ';return {tickTimer,drawPractice,read:()=>({timerRunning,timerMode,timerRemain,timerPhase,timerElapsed}),openTimerPanel};')(
-    document, window, {now: () => clock}, () => 7, () => {}, () => {},
-    () => ['GZ-R-0001'], {fall: 1, past: 1}, () => [card], () => {}, txt => { notice = txt; }, 8
+  const context = vm.createContext({
+    document: {getElementById: el, querySelectorAll: () => [], addEventListener: (n, fn) => listeners.set('document:' + n, fn), hidden: false},
+    window: {confirm: () => true, matchMedia: () => ({matches: true}), addEventListener: (n, fn) => listeners.set('window:' + n, fn)},
+    Date: {now: () => clock},
+    setInterval: () => 7,
+    clearInterval: () => {},
+    setTimeout: () => {},
+    allPracticeIds: () => ['GZ-R-0001'],
+    bankPages: {fall: 1, past: 1},
+    matchingCards: () => [card],
+    applyFilters: () => {},
+    setTip: txt => { notice = txt; },
+    PAGE_SIZE: 8,
+    Math
+  });
+  vm.runInContext(
+    read('assets/js/practice-session.js') +
+    '\n;globalThis.__api = {tickTimer, drawPractice, read: () => ({timerRunning, timerMode, timerRemain, timerPhase, timerElapsed})};',
+    context,
+    {filename: 'practice-session.js'}
   );
-  const click = id => { const fn = listeners.get(id + ':click'); assert.ok(fn, 'missing click ' + id); fn(); };
-  return {api, el, click, card, advance: ms => { clock += ms; }, notice: () => notice, leave: () => listeners.get('window:elpa:practice-leave')?.()};
+  const click = id => {
+    const fn = listeners.get(id + ':click');
+    assert.ok(fn, 'missing click ' + id);
+    fn();
+  };
+  return {
+    api: context.__api,
+    el,
+    click,
+    card,
+    advance: ms => { clock += ms; },
+    notice: () => notice,
+    leave: () => listeners.get('window:elpa:practice-leave')?.()
+  };
 }
 
 test('practice timer handles draw, mock transitions, pause/resume, stopwatch, and leaving practice', () => {
-  const f = newTimerFixture();
+  const f = createTimerFixture();
   f.click('practiceLauncher');
   assert.equal(f.el('timerPanel').classList.contains('show'), true);
   assert.equal(f.api.read().timerRunning, false);

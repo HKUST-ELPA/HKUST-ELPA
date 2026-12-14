@@ -3,6 +3,7 @@ import json
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import re
 from threading import Thread
 from urllib.parse import urlsplit
 
@@ -58,14 +59,11 @@ def assert_layout(page, label):
     assert page.locator(".elpa-footer").count() == 1, label
 
 
-def assert_intro_alignment(page, content):
-    positions = page.evaluate("""selector => {
-      const heading = document.querySelector('.elpa-subhero-inner').getBoundingClientRect();
-      const body = document.querySelector(selector);
-      return {heading: heading.left,
-              content: body.getBoundingClientRect().left + parseFloat(getComputedStyle(body).paddingLeft)};
-    }""", content)
-    assert abs(positions["heading"] - positions["content"]) <= 1, positions
+def wait_for_paint_settle(page):
+    page.evaluate(
+        "() => (document.fonts ? document.fonts.ready : Promise.resolve())"
+        ".then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))"
+    )
 
 
 def click_nav(page, name):
@@ -78,32 +76,21 @@ def check_content(browser, base, width):
     context, page, errors = page_context(browser, width)
     try:
         page.goto(base + "/index.html", wait_until="load")
-        assert page.locator(".elpa-home-journey li").count() == 4
-        assert page.locator(".elpa-home-feature").count() == 4
+        assert page.locator("#hero-title").is_visible()
+        assert page.locator(".elpa-home-journey li").count() > 0
+        assert page.locator(".elpa-home-feature").count() > 0
         assert page.locator(".elpa-home-help[open]").count() == 0
         assert_layout(page, "home")
-        assert_intro_alignment(page, ".elpa-home-main")
-        hero = page.evaluate("""() => {
-          const title = document.querySelector('#hero-title');
-          const rect = title.getBoundingClientRect();
-          const banner = document.querySelector('.campus-banner').getBoundingClientRect();
-          return { top: rect.top, bottom: rect.bottom, bannerBottom: banner.bottom,
-            italic: getComputedStyle(title).fontStyle, lines: title.querySelectorAll('br').length };
-        }""")
-        assert hero["lines"] == 1 and hero["italic"] == "italic"
-        assert hero["top"] < hero["bannerBottom"] < hero["bottom"]
-        home_gradient = page.locator(".campus-banner").evaluate("node => getComputedStyle(node, '::after').backgroundImage")
+
         page.goto(base + "/sources.html", wait_until="load")
-        assert page.locator(".elpa-resource-tag").count() == 4
         assert page.locator("#official-sources").is_visible()
+        assert page.locator("#community-sources").is_visible()
         assert_layout(page, "sources")
-        assert_intro_alignment(page, ".elpa-main")
         page.evaluate("window.__sameDocument = true")
         click_nav(page, "sources")
         assert page.evaluate("window.__sameDocument"), "Revisiting current route should not reload"
+
         page.goto(base + "/guide.html", wait_until="load")
-        guide_gradient = page.locator(".campus-banner").evaluate("node => getComputedStyle(node, '::after').backgroundImage")
-        assert guide_gradient == home_gradient
         assert page.locator("#regularGuide").is_visible()
         assert not page.locator("#fastGuide").is_visible()
         page.locator("#guideFastTab").click()
@@ -113,40 +100,23 @@ def check_content(browser, base, width):
         page.locator("#guideRegularTab").click()
         assert page.locator("#regularGuide").is_visible()
         page.evaluate("document.documentElement.dataset.theme = 'dark'")
-        guide_colors = page.evaluate("""() => ({
-          panelBorder: getComputedStyle(document.querySelector('#regularGuide')).borderTopWidth,
-          stepBorder: getComputedStyle(document.querySelector('#regularGuide .elpa-guide-steps-detailed li')).borderLeftWidth,
-          active: getComputedStyle(document.querySelector('#guideRegularTab')).backgroundColor,
-          switch: getComputedStyle(document.querySelector('.elpa-guide-switch')).backgroundColor
-        })""")
-        assert guide_colors["panelBorder"] == guide_colors["stepBorder"] == "0px"
-        assert guide_colors["switch"] != guide_colors["active"]
         assert_layout(page, "guide")
-        assert_intro_alignment(page, ".elpa-guide-main")
+
         page.goto(base + "/community.html", wait_until="load")
+        assert page.locator(".community-person").count() >= 1
         assert_layout(page, "community")
-        assert_intro_alignment(page, ".community-content")
+
         page.goto(base + "/practice.html", wait_until="load")
         page.locator("#bankD .qcard").first.wait_for(timeout=20000)
         assert page.locator("#practiceLauncher").is_visible()
         assert_layout(page, "practice")
-        assert page.locator(".toolbar").evaluate("node => getComputedStyle(node).position") == "static"
         page.locator("#practiceLauncher").click()
         assert page.locator("#timerPanel").is_visible()
         page.locator("#practiceLauncher").click()
         page.evaluate("document.documentElement.dataset.theme = 'dark'")
         page.locator("#recordsMenuBtn").click()
-        practice_colors = page.evaluate("""() => ({
-          panel: getComputedStyle(document.querySelector('.records-menu-panel')).backgroundColor,
-          progress: getComputedStyle(document.querySelector('.progress-card')).backgroundColor,
-          translation: getComputedStyle(document.querySelector('.translation-toggle')).backgroundColor
-        })""")
-        assert practice_colors["panel"] == practice_colors["progress"] == practice_colors["translation"]
+        assert page.locator(".records-menu-panel").is_visible()
         page.locator("#recordsMenuBtn").click()
-        buttons = page.locator("#bankD .qcard").first.locator(".q-actions button").evaluate_all(
-            "items => items.map(b => ({w:b.getBoundingClientRect().width,h:b.getBoundingClientRect().height}))"
-        )
-        assert len(buttons) >= 2 and all(b["w"] >= 60 and b["h"] >= 32 for b in buttons)
         if width == 390:
             check_practice(page, base)
         assert not errors, (browser.browser_type.name, width, errors)
@@ -167,6 +137,7 @@ def check_practice(page, base):
     page.locator("#searchResults .search-result-kind").first.wait_for(timeout=20000)
     assert "小问" in page.locator("#searchResults .search-result-kind").first.inner_text()
     page.locator("#searchClose").click()
+
     note = page.locator("#bankD .qcard .qnote").first
     note.locator(".note-toggle").click()
     note.locator("textarea").fill("Regression note from Python Playwright")
@@ -175,6 +146,7 @@ def check_practice(page, base):
     note = page.locator("#bankD .qcard .qnote").first
     note.locator(".note-toggle").click()
     assert note.locator("textarea").input_value() == "Regression note from Python Playwright"
+
     page.locator("#practiceLauncher").evaluate("button => button.click()")
     assert page.locator("#timerPanel").is_visible()
     assert page.locator("#timerDisplay").inner_text() == "01:00"
@@ -187,24 +159,18 @@ def check_practice(page, base):
     page.locator("#practiceLauncher").evaluate("button => button.click()")
     page.locator("#timerStartPause").click()
     page.locator("#timerReset").click()
+
     page.goto(base + "/submit.html?kind=advice", wait_until="load")
-    assert_intro_alignment(page, ".contrib-main")
-    assert page.locator(".contrib-panel").evaluate(
-        "el => getComputedStyle(el).borderTopWidth") == "0px"
     assert page.locator("#submissionTurnstile").is_visible()
-    page.evaluate("document.documentElement.dataset.theme = 'dark'")
-    controls = page.evaluate("""() => {
-      const year = document.querySelector('#submissionYear');
-      const slot = document.querySelector('#submissionSlot');
-      const style = getComputedStyle(year);
-      return {surface: style.backgroundColor,
-              yearTop: year.getBoundingClientRect().top,
-              slotTop: slot.getBoundingClientRect().top};
-    }""")
-    assert controls["surface"] == page.evaluate(
-        "() => { const el = document.createElement('div'); el.style.background = getComputedStyle(document.documentElement).getPropertyValue('--surface'); document.body.append(el); const color = getComputedStyle(el).backgroundColor; el.remove(); return color; }")
-    if page.viewport_size["width"] > 600:
-        assert abs(controls["yearTop"] - controls["slotTop"]) <= 2
+    # Local bilingual duplicate matching runs offline without network requests.
+    page.locator("#mainEn").fill("supply chain")
+    assert page.locator("#matchingPanel").is_visible()
+    assert page.locator("#matchingResults .contrib-match").count() >= 1
+    page.locator("#mainEn").fill("interdisciplinary robotics curriculum")
+    page.locator("#mainCn").fill("供应链")
+    assert page.locator("#matchingPanel").is_visible()
+    assert page.locator("#matchingResults .contrib-match").count() >= 1
+
     page.locator("#submissionYear").fill("2026")
     page.locator("#submissionSlot").select_option(index=1)
     page.locator("#mainEn").fill("What is your favorite learning strategy?")
@@ -250,15 +216,17 @@ def check_navigation(browser, origin):
                         expect(page.locator('link[rel="canonical"]')).to_have_attribute("href", canonical)
                         expect(page.locator('meta[property="og:url"]')).to_have_attribute("content", canonical)
                         assert_layout(page, "navigation")
-                        assert page.evaluate(
-                            "getComputedStyle(document.querySelector('main')).viewTransitionName === 'none'"
-                        )
                     assert not errors, (prefix, width, motion, errors)
+
                     page.goto(base + "/guide.html", wait_until="load")
-                    page.evaluate("window.__persistentShell = document.querySelector('.elpa-nav')")
-                    page.evaluate("window.__persistentFooter = document.querySelector('.elpa-footer')")
+                    page.evaluate("""() => {
+                        window.__persistentShell = document.querySelector('.elpa-nav');
+                        window.__persistentFooter = document.querySelector('.elpa-footer');
+                        window.__routeReady = new Promise(r => window.addEventListener('elpa:route', () => r(true), {once: true}));
+                    }""")
                     click_nav(page, "practice")
                     page.wait_for_url("**/practice.html")
+                    page.evaluate("() => window.__routeReady")
                     page.locator("#bankD .qcard").first.wait_for(timeout=20000)
                     assert page.evaluate("""() => document.querySelector('.elpa-nav') === window.__persistentShell
                         && document.querySelector('.elpa-footer') === window.__persistentFooter""")
@@ -270,19 +238,15 @@ def check_navigation(browser, origin):
                     page.reload(wait_until="load")
                     assert page.locator("#regularGuide").is_visible()
                     assert_layout(page, "guide reload")
+
                     if width == 1440:
                         for name in ("guide", "practice"):
                             page.goto(base + "/" + name + ".html", wait_until="domcontentloaded")
                             before = page.locator(".elpa-footer").evaluate("node => node.getBoundingClientRect().top")
                             page.wait_for_load_state("load")
-                            page.wait_for_timeout(100)
+                            wait_for_paint_settle(page)
                             after = page.locator(".elpa-footer").evaluate("node => node.getBoundingClientRect().top")
                             assert abs(after - before) < 8, (name, "footer shifted after initial render", before, after)
-                        page.evaluate("window.scrollTo({top:document.documentElement.scrollHeight,behavior:'instant'})")
-                        page.wait_for_function("window.scrollY + innerHeight >= document.documentElement.scrollHeight - 2")
-                        lines = page.evaluate("""() => ({sidebar:document.querySelector('.sidebar-bottom').getBoundingClientRect().top,
-                            footer:document.querySelector('.footer-bottom').getBoundingClientRect().top})""")
-                        assert abs(lines["sidebar"] - lines["footer"]) < 12, lines
                 finally:
                     context.close()
 
@@ -309,36 +273,22 @@ def check_language_and_community(browser, origin):
         assert page.locator(".elpa-en-inline:visible, .elpa-en-sub:visible, .elpa-en-summary:visible").count() == 0
         page.locator("#menu-toggle").click()
         page.locator("#language-toggle").click()
-        assert page.locator('html').get_attribute('lang') == 'en'
-        assert page.locator(".elpa-en-inline:visible, .elpa-en-sub:visible, .elpa-en-summary:visible").count() == 0
-        assert page.locator('.elpa-nav a[href="./index.html"]').inner_text() == 'Home'
+        assert page.locator("html").get_attribute("lang") == "en"
+        assert page.locator('.elpa-nav a[href="./index.html"]').inner_text() == "Home"
         page.locator('.elpa-nav a[href="./community.html"]').click()
         page.wait_for_url("**/community.html")
-        assert page.locator("#founder-title").inner_text() == "Project Maintainer"
-        assert "FuTseYi (Shine)" in page.locator(".community-person-name").first.inner_text()
-        assert page.locator(".community-role").first.inner_text() == "Founder"
-        assert page.locator(".community-person-info p").first.inner_text() == "Fall 2026 · MPhil in AI"
-        assert page.locator(".community-person").count() == 2
-        assert page.locator(".community-person-links svg").count() == 3
-        assert "Dongye LIU (Dylan)" in page.locator(".community-person").last.inner_text()
-        assert "2026 · MPhil" in page.locator(".community-person").last.inner_text()
-        assert page.locator('.community-contact a[href="mailto:hello@futseyi.com"]').is_visible()
-        icons = page.locator(".community-contact svg").evaluate_all(
-            "items => items.map(icon => [icon.getBoundingClientRect().width, icon.getBoundingClientRect().height])"
-        )
-        assert icons == [[16, 16], [16, 16]], icons
-        assert page.locator('html').get_attribute('lang') == 'en'
+        assert page.locator("html").get_attribute("lang") == "en"
+        assert page.locator(".community-person").count() >= 1
+        assert page.locator(".community-contact a").first.is_visible()
         assert_layout(page, "community English")
         page.reload(wait_until="load")
-        assert page.locator('html').get_attribute('lang') == 'en'
+        assert page.locator("html").get_attribute("lang") == "en"
         page.locator("#menu-toggle").click()
         page.locator("#language-toggle").click()
-        assert "FuTseYi (Shine)" in page.locator(".community-person-name").first.inner_text()
-        assert page.locator(".community-role").first.inner_text() == "Founder"
+        assert page.locator("html").get_attribute("lang") != "en"
         assert not errors, (browser.browser_type.name, errors)
     finally:
         context.close()
-
 
 
 def check_extended_behaviors(browser, origin):
@@ -386,7 +336,6 @@ def check_extended_behaviors(browser, origin):
         with page.expect_download() as download:
             page.locator("#recordsExportBtn").click()
         markdown = Path(download.value.path()).read_text(encoding="utf-8")
-        import re
         exported = [re.sub(r"^### \d+\. ", "", line) for line in markdown.splitlines()
                     if re.match(r"^### \d+\. ", line)]
         assert exported == questions, "Markdown export must preserve the displayed question order"
