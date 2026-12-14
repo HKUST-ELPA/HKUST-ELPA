@@ -18,7 +18,7 @@ import time
 import unicodedata
 from urllib.parse import urlsplit
 
-from scripts import site_build
+from scripts import build as site_build
 
 ROOT = Path(__file__).resolve().parent
 SITE = ROOT / "_site"
@@ -151,10 +151,9 @@ def build(options=None, destination=None):
         candidate = Path(directory)
         staged = candidate / "site"
         summary = site_build.build(ROOT, staged, options or argparse.Namespace())
-        from scripts.asset_urls import version_assets
-        from scripts.site_verify import verify
+        from scripts.verify import verify
         for page in staged.rglob("*.html"):
-            page.write_text(version_assets(page.read_text(encoding="utf-8"), staged), encoding="utf-8")
+            page.write_text(site_build.version_assets(page.read_text(encoding="utf-8"), staged), encoding="utf-8")
         verify(staged)
         (staged / ".nojekyll").touch()
         with SERVING_LOCK:

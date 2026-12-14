@@ -2,7 +2,7 @@
 
 香港科技大学及香港科技大学（广州）学生维护的非官方 ELPA 口语备考网站。本仓库是唯一的源码与构建入口；生成的静态文件发布到 [HKUST-ELPA.github.io](https://github.com/HKUST-ELPA/HKUST-ELPA.github.io)，供 [GitHub Pages](https://hkust-elpa.github.io/) 和 [Vercel](https://hkust-elpa.vercel.app/) 部署。
 
-[![Website validation](https://github.com/HKUST-ELPA/HKUST-ELPA/actions/workflows/site-checks.yml/badge.svg)](https://github.com/HKUST-ELPA/HKUST-ELPA/actions/workflows/site-checks.yml) [![Build and publish](https://github.com/HKUST-ELPA/HKUST-ELPA/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/HKUST-ELPA/HKUST-ELPA/actions/workflows/deploy-pages.yml)
+[![Website validation](https://github.com/HKUST-ELPA/HKUST-ELPA/actions/workflows/validate.yml/badge.svg)](https://github.com/HKUST-ELPA/HKUST-ELPA/actions/workflows/validate.yml) [![Build and publish](https://github.com/HKUST-ELPA/HKUST-ELPA/actions/workflows/deploy.yml/badge.svg)](https://github.com/HKUST-ELPA/HKUST-ELPA/actions/workflows/deploy.yml)
 
 ![考试指南、抽题计时、笔记进度与考题分享演示](./assets/demos/feature-grid.gif)
 

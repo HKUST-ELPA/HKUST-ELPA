@@ -1,12 +1,14 @@
 """Build ELPA from three HTML entrypoints with homepage-owned information views."""
+import hashlib
 import json
 from html import escape
+from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 from .site_metadata import identity as site_identity, render, write_discovery
-from .site_verify import verify_metadata
+from .verify import verify_metadata
 
 PAGES = ("index", "guide", "practice", "sources", "submit", "community")
 SOURCE_FILES = ("index.html", "practice.html", "submit.html", "community.html")
@@ -18,6 +20,16 @@ CONTENT_PAGES = {
     "sources": ("资料来源｜HKUST-ELPA",
                 "HKUST-ELPA 非官方题目来源、资料说明与维护入口。", ()),
 }
+
+
+def version_assets(html: str, root: Path) -> str:
+    """Content-address local CSS/JavaScript URLs without changing published routes."""
+    def replace(match):
+        digest = hashlib.sha256((root / match[3]).read_bytes()).hexdigest()[:12]
+        return f'{match[1]}="{match[2]}?v={digest}"'
+
+    return re.sub(r'(href|src)="((?:\.\./|\./|/)?(assets/(?:css|js)/[^"?#]+))(?:\?[^"\s]*)?"',
+                  replace, html)
 
 
 def replace_once(html, pattern, replacement):
@@ -36,7 +48,6 @@ def navigation(nav, page):
     if target not in nav:
         raise ValueError("Missing navigation target: " + page)
     return nav.replace(target, target + ' class="active" aria-current="page"')
-
 
 
 def render_guide_advice(page, root):
@@ -114,6 +125,7 @@ def render_guide_advice(page, root):
         page = page.replace('id="guideAdviceEmpty" class="elpa-advice-empty" hidden',
                             'id="guideAdviceEmpty" class="elpa-advice-empty"')
     return page
+
 
 def build(root, destination, options):
     destination.mkdir()

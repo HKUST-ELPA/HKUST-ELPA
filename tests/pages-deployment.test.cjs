@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const root=path.resolve(__dirname,'..');
-const workflow=fs.readFileSync(path.join(root,'.github/workflows/deploy-pages.yml'),'utf8');
+const workflow=fs.readFileSync(path.join(root,'.github/workflows/deploy.yml'),'utf8');
 
 test('Source builds once and publishes only generated output to Published with a scoped App token',()=>{
   assert.match(workflow,/python preview\.py --build-only/);
@@ -31,7 +31,7 @@ test('reviewed Issue imports and direct Source pushes both trigger a trusted-mai
 });
 
 test('full browser regression remains on PRs',()=>{
-  const checks=fs.readFileSync(path.join(root,'.github/workflows/site-checks.yml'),'utf8');
+  const checks=fs.readFileSync(path.join(root,'.github/workflows/validate.yml'),'utf8');
   assert.ok(checks.includes('pull_request:'));
   assert.ok(!checks.includes('  push:'));
   assert.ok(checks.includes('python tests/browser_smoke.py'));

@@ -1,8 +1,15 @@
-"""Verify local references in the complete static artifact before publication."""
+"""Verify local references and metadata in the complete static artifact."""
 from html.parser import HTMLParser
+from pathlib import Path
+import sys
 from urllib.parse import unquote, urljoin, urlsplit
 from xml.etree import ElementTree as ET
-from .site_metadata import identity, page_url
+
+if __package__:
+    from .site_metadata import identity, page_url
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from scripts.site_metadata import identity, page_url
 
 
 class Page(HTMLParser):
@@ -34,7 +41,7 @@ class Page(HTMLParser):
 
 
 def verify(root):
-    root = root.resolve()
+    root = Path(root).resolve()
     pages = {path: Page(path.read_text(encoding="utf-8")) for path in root.rglob("*.html")}
     if root / "index.html" not in pages:
         raise ValueError("Build did not produce index.html")
@@ -59,6 +66,7 @@ def verify(root):
 
 
 def verify_metadata(root, routes):
+    root = Path(root).resolve()
     pages = {path: Page(path.read_text(encoding="utf-8")) for path in root.rglob("*.html")}
     origin, name = identity((root / "index.html").read_text(encoding="utf-8"))
     for route in routes:
@@ -86,3 +94,11 @@ def verify_metadata(root, routes):
         raise ValueError("Sitemap must contain exactly the public canonical routes")
     if (root / "robots.txt").read_text(encoding="utf-8").splitlines() != ["User-agent: *", "Allow: /", "Sitemap: " + origin + "sitemap.xml"]:
         raise ValueError("Incorrect robots discovery rules")
+
+
+if __name__ == "__main__":
+    from scripts.build import PAGES
+    target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "_site"
+    count = verify(target)
+    verify_metadata(target, PAGES)
+    print(f"Verified {count} HTML files and metadata in {target}")

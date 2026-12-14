@@ -37,7 +37,7 @@ test('serialized App-token importer validates and pushes Source data without for
  assert.doesNotMatch(workflow,/git push[^\n]*--force/);
 });
 test('Published remains separate and GitHub App preserves build automation',()=>{
- const deploy=fs.readFileSync(path.join(root,'.github/workflows/deploy-pages.yml'),'utf8');
+ const deploy=fs.readFileSync(path.join(root,'.github/workflows/deploy.yml'),'utf8');
  assert.match(deploy,/Publish completed ELPA submissions/);
  assert.match(deploy,/actions\/create-github-app-token@v2/);
  assert.match(deploy,/HKUST-ELPA.github.io/);

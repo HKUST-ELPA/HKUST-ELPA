@@ -4,9 +4,9 @@ import shutil
 import tempfile
 import unittest
 
-from scripts.site_build import PAGES
+from scripts.build import PAGES
 from scripts.site_metadata import identity, render
-from scripts.site_verify import verify_metadata
+from scripts.verify import verify_metadata
 
 ROOT = Path(__file__).resolve().parents[1]
 
