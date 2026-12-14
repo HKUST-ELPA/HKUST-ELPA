@@ -1,11 +1,13 @@
 """Offline checks for preview source watching and recovery."""
 import contextlib
+import errno
 import importlib.util
 import io
 from functools import partial
 from http import HTTPStatus
 from http.client import HTTPConnection
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from threading import Event, Thread
@@ -314,6 +316,248 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(mark("ascii", "·", "-"), "-")
         self.assertEqual(mark("utf-8", "✓", "OK"), "✓")
         self.assertEqual(mark(None, "✓", "OK"), "OK")
+
+    def test_default_port_binds_8765_when_free(self):
+        class FakeServer:
+            def __init__(self, address, handler):
+                self.server_address = address
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *error):
+                return False
+
+            def serve_forever(self):
+                pass
+
+            def shutdown(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.preview_root(root)
+            created = []
+
+            def make_server(address, handler):
+                created.append(address)
+                return FakeServer(address, handler)
+
+            with patch.object(preview, "ROOT", root), patch.object(preview, "SITE", root / "_site"), \
+                    patch.object(preview.sys, "argv", ["preview.py"]), \
+                    patch.object(preview, "PreviewServer", side_effect=make_server), \
+                    patch.object(preview, "inspect_port_occupant") as inspect_port, \
+                    patch.object(preview, "rebuild", return_value=True), \
+                    patch.object(preview, "watch", side_effect=KeyboardInterrupt), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                preview.main()
+            self.assertEqual(created, [("127.0.0.1", preview.DEFAULT_PORT)])
+            inspect_port.assert_not_called()
+            text = output.getvalue()
+            self.assertIn("HKUST-ELPA", text)
+            self.assertIn(f"http://127.0.0.1:{preview.DEFAULT_PORT}/", text)
+            self.assertNotIn("已被占用", text)
+            self.assertNotIn("已切换到", text)
+
+    def test_default_port_occupied_falls_back_to_ephemeral_port(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.preview_root(root)
+            blocker = preview.PreviewServer(("127.0.0.1", 0), partial(preview.PreviewHandler, directory=str(root / "_site")))
+            busy_port = blocker.server_address[1]
+            try:
+                occupant = preview.PortOccupant(
+                    pid=4321,
+                    name="python.exe",
+                    command_line=r'"C:\Python310\python.exe" E:\GitHub\HKUST-UEM\preview.py',
+                )
+                with patch.object(preview, "ROOT", root), patch.object(preview, "SITE", root / "_site"), \
+                        patch.object(preview, "DEFAULT_PORT", busy_port), \
+                        patch.object(preview.sys, "argv", ["preview.py"]), \
+                        patch.object(preview, "inspect_port_occupant", return_value=occupant) as inspect_port, \
+                        patch.object(preview, "rebuild", return_value=True), \
+                        patch.object(preview, "watch", side_effect=KeyboardInterrupt), \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    preview.main()
+                inspect_port.assert_called_once_with(busy_port)
+                text = output.getvalue()
+                self.assertIn(f"端口 {busy_port} 已被占用：HKUST-UEM 本地预览（python.exe，PID 4321）", text)
+                match = re.search(r"HKUST-ELPA 已切换到 http://127\.0\.0\.1:(\d+)/", text)
+                self.assertIsNotNone(match, text)
+                actual_port = int(match.group(1))
+                self.assertGreater(actual_port, 0)
+                self.assertNotEqual(actual_port, busy_port)
+
+                with patch.object(preview, "ROOT", root), patch.object(preview, "SITE", root / "_site"), \
+                        patch.object(preview, "DEFAULT_PORT", busy_port), \
+                        patch.object(preview.sys, "argv", ["preview.py"]), \
+                        patch.object(preview, "inspect_port_occupant", return_value=None), \
+                        patch.object(preview, "rebuild", return_value=True), \
+                        patch.object(preview, "watch", side_effect=KeyboardInterrupt), \
+                        contextlib.redirect_stdout(io.StringIO()) as fallback_output:
+                    preview.main()
+                fallback_text = fallback_output.getvalue()
+                self.assertIn(f"端口 {busy_port} 已被占用（无法识别占用进程）", fallback_text)
+                self.assertRegex(fallback_text, r"HKUST-ELPA 已切换到 http://127\.0\.0\.1:[1-9]\d*/")
+            finally:
+                blocker.server_close()
+
+    def test_default_port_non_in_use_oserror_exits_without_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.preview_root(root)
+            with patch.object(preview, "ROOT", root), patch.object(preview, "SITE", root / "_site"), \
+                    patch.object(preview.sys, "argv", ["preview.py"]), \
+                    patch.object(preview, "PreviewServer", side_effect=OSError(errno.EACCES, "denied")) as server, \
+                    patch.object(preview, "inspect_port_occupant") as inspect_port, \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr:
+                with self.assertRaises(SystemExit) as exited:
+                    preview.main()
+            self.assertNotEqual(exited.exception.code, 0)
+            self.assertEqual(server.call_count, 1)
+            inspect_port.assert_not_called()
+            self.assertIn(f"Cannot use port {preview.DEFAULT_PORT}", stderr.getvalue())
+
+    def test_explicit_port_occupied_exits_without_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.preview_root(root)
+            blocker = preview.PreviewServer(("127.0.0.1", 0), partial(preview.PreviewHandler, directory=str(root / "_site")))
+            busy_port = blocker.server_address[1]
+            try:
+                occupant = preview.PortOccupant(pid=2468, name="node.exe", command_line="node server.js")
+                with patch.object(preview, "ROOT", root), patch.object(preview, "SITE", root / "_site"), \
+                        patch.object(preview.sys, "argv", ["preview.py", "--port", str(busy_port)]), \
+                        patch.object(preview, "inspect_port_occupant", return_value=occupant) as inspect_port, \
+                        contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    with self.assertRaises(SystemExit) as exited:
+                        preview.main()
+                self.assertNotEqual(exited.exception.code, 0)
+                inspect_port.assert_called_once_with(busy_port)
+                err_text = stderr.getvalue()
+                self.assertIn(f"端口 {busy_port} 已被占用：node.exe（PID 2468）", err_text)
+                self.assertIn("--port", err_text)
+            finally:
+                blocker.server_close()
+
+        win_error = OSError("address already in use")
+        win_error.winerror = 10048
+        self.assertTrue(preview.is_port_in_use_error(win_error))
+        self.assertTrue(preview.is_port_in_use_error(OSError(errno.EADDRINUSE, "in use")))
+        self.assertFalse(preview.is_port_in_use_error(OSError(errno.EACCES, "denied")))
+
+    def test_explicit_port_zero_binds_ephemeral_port_and_prints_actual_url(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.preview_root(root)
+            with patch.object(preview, "ROOT", root), patch.object(preview, "SITE", root / "_site"), \
+                    patch.object(preview.sys, "argv", ["preview.py", "--port", "0"]), \
+                    patch.object(preview, "inspect_port_occupant") as inspect_port, \
+                    patch.object(preview, "rebuild", return_value=True), \
+                    patch.object(preview, "watch", side_effect=KeyboardInterrupt), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                preview.main()
+            inspect_port.assert_not_called()
+            text = output.getvalue()
+            self.assertIn("HKUST-ELPA", text)
+            self.assertNotIn("http://127.0.0.1:0/", text)
+            self.assertRegex(text, r"HKUST-ELPA http://127\.0\.0\.1:[1-9]\d*/")
+            self.assertNotIn("已被占用", text)
+
+    def test_port_occupant_identification_and_formatting(self):
+        self.assertEqual(
+            preview.format_port_occupied(
+                8765,
+                preview.PortOccupant(
+                    pid=1234,
+                    name="python.exe",
+                    command_line=r'"C:\Python310\python.exe" E:\GitHub\HKUST-UEM\preview.py',
+                ),
+            ),
+            "端口 8765 已被占用：HKUST-UEM 本地预览（python.exe，PID 1234）",
+        )
+        self.assertEqual(
+            preview.format_port_occupied(
+                8765,
+                preview.PortOccupant(
+                    pid=2345,
+                    name="python3",
+                    command_line="python3 /Users/dev/HKUST-Guide/preview.py --port 8765",
+                ),
+            ),
+            "端口 8765 已被占用：HKUST-Guide 本地预览（python3，PID 2345）",
+        )
+        self.assertEqual(
+            preview.format_port_occupied(
+                8765,
+                preview.PortOccupant(
+                    pid=3456,
+                    name="python.exe",
+                    command_line=r"python.exe C:\Users\Xieyi\orca\workspaces\HKUST-ELPA\preview-port-elpa\preview.py",
+                ),
+            ),
+            "端口 8765 已被占用：HKUST-ELPA 本地预览（python.exe，PID 3456）",
+        )
+        self.assertEqual(
+            preview.format_port_occupied(
+                8765,
+                preview.PortOccupant(
+                    pid=4567,
+                    name="python.exe",
+                    command_line="python.exe preview.py",
+                    cwd=r"E:\GitHub\HKUST-UEM",
+                ),
+            ),
+            "端口 8765 已被占用：HKUST-UEM 本地预览（python.exe，PID 4567）",
+        )
+        self.assertEqual(
+            preview.format_port_occupied(
+                8765,
+                preview.PortOccupant(pid=5678, name="node.exe", command_line="node server.js"),
+            ),
+            "端口 8765 已被占用：node.exe（PID 5678）",
+        )
+        self.assertEqual(
+            preview.format_port_occupied(8765, None),
+            "端口 8765 已被占用（无法识别占用进程）",
+        )
+        self.assertEqual(
+            preview.format_port_occupied(8765, preview.PortOccupant(pid=9999, name=None)),
+            "端口 8765 已被占用（无法识别占用进程）",
+        )
+
+        netstat_output = "\n".join([
+            "  TCP    0.0.0.0:8765           0.0.0.0:0              LISTENING       1111",
+            "  TCP    127.0.0.1:8765         127.0.0.1:54321        ESTABLISHED     2222",
+            "  TCP    127.0.0.1:8765         0.0.0.0:0              LISTENING       3333",
+        ])
+        self.assertEqual(preview.parse_netstat_pid(netstat_output, 8765), 3333)
+        self.assertIsNone(preview.parse_netstat_pid(netstat_output, 9999))
+
+        cim_ok = subprocess.CompletedProcess(
+            ["powershell"], 0,
+            stdout='{"Name":"python.exe","CommandLine":"python.exe E:\\\\GitHub\\\\HKUST-ELPA\\\\preview.py"}',
+            stderr="",
+        )
+        netstat_ok = subprocess.CompletedProcess(["netstat"], 0, stdout=netstat_output, stderr="")
+        with patch.object(preview, "_run_diagnostic", side_effect=[netstat_ok, cim_ok]):
+            found = preview._inspect_port_occupant_windows(8765)
+        self.assertEqual(found.pid, 3333)
+        self.assertEqual(found.name, "python.exe")
+        self.assertEqual(
+            preview.format_port_occupied(8765, found),
+            "端口 8765 已被占用：HKUST-ELPA 本地预览（python.exe，PID 3333）",
+        )
+
+        tasklist_ok = subprocess.CompletedProcess(
+            ["tasklist"], 0, stdout='"nginx.exe","3333","Console","1","8,192 K"\n', stderr="",
+        )
+        with patch.object(preview, "_run_diagnostic", side_effect=[netstat_ok, None, tasklist_ok]):
+            degraded = preview._inspect_port_occupant_windows(8765)
+        self.assertEqual(preview.format_port_occupied(8765, degraded), "端口 8765 已被占用：nginx.exe（PID 3333）")
+
+        with patch.object(preview, "_run_diagnostic", return_value=None):
+            self.assertIsNone(preview._inspect_port_occupant_windows(8765))
 
 
 if __name__ == "__main__":
