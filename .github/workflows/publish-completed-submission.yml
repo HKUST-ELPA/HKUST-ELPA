@@ -22,7 +22,7 @@ jobs:
     steps:
       - name: Create Source-scoped GitHub App token
         id: app
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@v3
         with:
           app-id: ${{ vars.PUBLISH_APP_ID }}
           private-key: ${{ secrets.PUBLISH_APP_PRIVATE_KEY }}
@@ -49,7 +49,7 @@ jobs:
             exit 1
           fi
       - name: Checkout routing source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: main
           persist-credentials: false
@@ -105,17 +105,17 @@ jobs:
           gh issue comment "$ISSUE_NUMBER" --body "Approval was not accepted: only the designated review team or an organization owner may publish this submission."
       - name: Checkout for reviewed import
         if: ${{ github.event.action == 'closed' && github.event.issue.state_reason == 'completed' && steps.authorization.outputs.authorized == 'true' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0
           token: ${{ steps.app.outputs.token }}
           persist-credentials: true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: ${{ github.event.action == 'closed' && github.event.issue.state_reason == 'completed' && steps.authorization.outputs.authorized == 'true' }}
         with:
           node-version: 22
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: ${{ github.event.action == 'closed' && github.event.issue.state_reason == 'completed' && steps.authorization.outputs.authorized == 'true' }}
         with:
           python-version: '3.12'
