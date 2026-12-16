@@ -291,13 +291,83 @@ def check_language_and_community(browser, origin):
         context.close()
 
 
+def check_empty_category_fixture(browser, origin):
+    questions_js = (
+        "const BANKS = "
+        + json.dumps({
+            "GZ-R": {
+                "name": "Guangzhou · Regular ELPA",
+                "items": [{
+                    "num": 1,
+                    "en": "Fixture populated question for stage and feedback checks.",
+                    "cn": "用于场次与反馈检查的固定题目。",
+                    "subs": [],
+                    "origin": "historical",
+                }],
+            },
+            "GZ-F": {"name": "Guangzhou · ELPA Fast Track", "items": []},
+            "HK-R": {"name": "Hong Kong · Regular ELPA", "items": []},
+            "HK-F": {"name": "Hong Kong · ELPA Fast Track", "items": []},
+        }, ensure_ascii=False)
+        + ';\nconst HISTORICAL_QUESTION_IDS = ["GZ-R-0001"];\n'
+    )
+    appearances_js = (
+        "const ELPA_APPEARANCES = "
+        + json.dumps({
+            "GZ-R-0001": [{
+                "issueNumber": 57,
+                "term": "2026 Fall",
+                "examStage": "mid",
+                "source": "firsthand",
+                "campus": "gz",
+                "track": "regular",
+                "intent": "encounter",
+            }],
+        }, ensure_ascii=False)
+        + ";\n"
+    )
+    context, page, errors = page_context(browser, 390)
+    try:
+        page.route(
+            "**/question-bank/questions.js",
+            lambda route: route.fulfill(status=200, content_type="application/javascript; charset=utf-8", body=questions_js),
+        )
+        page.route(
+            "**/question-bank/appearances.js",
+            lambda route: route.fulfill(status=200, content_type="application/javascript; charset=utf-8", body=appearances_js),
+        )
+        page.goto(origin + "/practice.html?campus=hk", wait_until="load")
+        for track in ("regular", "fast-track"):
+            page.locator(f'[data-track="{track}"]').click()
+            assert page.locator("#categoryEmpty").is_visible()
+            assert page.locator("#timerDrill").is_disabled()
+            assert f"campus=hk&track={track}" in page.locator("#categoryEmptyShare").get_attribute("href")
+        page.locator('[data-campus="gz"]').click()
+        page.locator('[data-track="regular"]').click()
+        assert not page.locator("#categoryEmpty").is_visible()
+        assert page.locator("#timerDrill").is_enabled()
+        assert "2026 Fall · 学期中" in page.locator("#currentBankTitle").inner_text()
+        assert page.locator('#sessionFilter option[value="2026 Fall|mid"]').count() == 1
+        assert "过往考过 2 次" in page.locator("#q-GZ-R-0001 .question-feedback").inner_text()
+        page.locator("#searchOpen").click()
+        page.locator("#searchInput").fill("zzqnomatchquestionfordraw")
+        page.get_by_text("没有找到匹配题目").wait_for()
+        page.locator("#searchClear").click()
+        page.locator("#searchClose").click()
+        assert page.locator("#timerDrill").is_enabled()
+        assert not errors, (browser.browser_type.name, errors)
+    finally:
+        context.close()
+
+
 def check_extended_behaviors(browser, origin):
+    check_empty_category_fixture(browser, origin)
     context, page, errors = page_context(browser, 390)
     try:
         reviewed = json.loads((ROOT / "question-bank/advice.json").read_text(encoding="utf-8"))
-        regular = [entry for entry in reviewed if entry.get("track", "regular") == "regular"]
+        regular = [entry for entry in reviewed if entry.get("campus", "gz") == "gz" and entry.get("track", "regular") == "regular"]
         speaking = [entry for entry in regular if "speaking-strategy" in entry.get("tags", [])]
-        fast = [entry for entry in reviewed if entry.get("track") == "fast-track"]
+        fast = [entry for entry in reviewed if entry.get("campus", "gz") == "gz" and entry.get("track") == "fast-track"]
         page.goto(origin + "/guide.html", wait_until="load")
         assert page.locator("#guideAdviceList article").count() == len(regular)
         assert page.locator("#guideAdviceFilters").is_visible()
@@ -309,21 +379,6 @@ def check_extended_behaviors(browser, origin):
         assert page.locator("#guideAdviceFilters").is_visible() == bool(fast)
         assert page.locator("#guideAdviceEmpty").is_visible() == (not fast)
         assert "campus=gz&track=fast-track&experience=1" in page.locator("#guideAdviceShare").get_attribute("href")
-
-        page.goto(origin + "/practice.html?campus=hk", wait_until="load")
-        for track in ("regular", "fast-track"):
-            page.locator(f'[data-track="{track}"]').click()
-            assert page.locator("#categoryEmpty").is_visible()
-            assert page.locator("#timerDrill").is_disabled()
-        page.locator('[data-campus="gz"]').click()
-        assert not page.locator("#categoryEmpty").is_visible()
-        assert page.locator("#timerDrill").is_enabled()
-        page.locator("#searchOpen").click()
-        page.locator("#searchInput").fill("no-matching-question-for-draw")
-        page.get_by_text("没有找到匹配题目").wait_for()
-        page.locator("#searchClear").click()
-        page.locator("#searchClose").click()
-        assert page.locator("#timerDrill").is_enabled()
 
         page.goto(origin + "/practice.html?track=fast-track", wait_until="load")
         page.locator("#bankD .qcard").first.wait_for()

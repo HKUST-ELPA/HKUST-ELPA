@@ -47,8 +47,27 @@ function runRouting(record, options = {}) {
 function createImportFixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'elpa-v3-'));
   fs.mkdirSync(path.join(dir, 'question-bank'));
-  for (const name of ['questions.json', 'appearances.json', 'advice.json', 'taxonomy.json'])
-    fs.copyFileSync(path.join(root, 'question-bank', name), path.join(dir, 'question-bank', name));
+  fs.copyFileSync(path.join(root, 'question-bank', 'taxonomy.json'), path.join(dir, 'question-bank', 'taxonomy.json'));
+  fs.writeFileSync(path.join(dir, 'question-bank', 'questions.json'), JSON.stringify({
+    banks: {
+      'GZ-R': {
+        name: 'Guangzhou · Regular ELPA',
+        items: [{
+          num: 1,
+          en: 'Describe and reflect upon your experience of undergraduate study.',
+          cn: '描述并反思你的本科学习经历',
+          subs: [],
+          origin: 'historical'
+        }]
+      },
+      'GZ-F': {name: 'Guangzhou · ELPA Fast Track', items: []},
+      'HK-R': {name: 'Hong Kong · Regular ELPA', items: []},
+      'HK-F': {name: 'Hong Kong · ELPA Fast Track', items: []}
+    },
+    historicalQuestionIds: ['GZ-R-0001']
+  }, null, 2) + '\n');
+  fs.writeFileSync(path.join(dir, 'question-bank', 'appearances.json'), '{}\n');
+  fs.writeFileSync(path.join(dir, 'question-bank', 'advice.json'), '[]\n');
   for (const name of ['community-submissions.md', 'community-advice.md'])
     fs.writeFileSync(path.join(dir, 'question-bank', name), '# Reviewed\n');
   return {
@@ -120,6 +139,18 @@ test('v3 importer allocates domain IDs, keeps question and advice in one domain,
     assert.equal(advice.campus, 'hk');
     assert.equal(advice.track, 'fast-track');
     assert.equal(advice.questionId, 'HK-F-0001');
+
+    const rHkNext = f.run({
+      ...sampleQuestion('hk', 'fast-track', 'How do you manage tight deadlines in a team project?'),
+      advice: sampleAdvice()
+    }, 304);
+    assert.equal(rHkNext.status, 0, rHkNext.stderr);
+    assert.equal(f.read('questions.json').banks['HK-F'].items.at(-1).num, 2);
+    const nextAdvice = f.read('advice.json').find(a => a.issueNumber === 304);
+    assert.equal(nextAdvice.id, 'HK-F-E-0002');
+    assert.equal(nextAdvice.campus, 'hk');
+    assert.equal(nextAdvice.track, 'fast-track');
+    assert.equal(nextAdvice.questionId, 'HK-F-0002');
   } finally {
     f.close();
   }
